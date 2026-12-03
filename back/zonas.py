@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from arbitragem import QUADRA, Zona, para_metros
+from arbitragem import QUADRAS, Zona, para_metros
 
 PRODUTOR = "A4"
 ZONE_ID = "quadra"
@@ -56,11 +56,12 @@ def validar_quadra(poligono):
 
 
 def erro_quadra_cm(poligono):
-    """quanto os lados desenhados fogem de 18 x 9 m, em rms; entra na banda de duvida"""
+    """quanto os lados desenhados fogem da quadra oficial mais parecida (18 x 9 m ou, na areia,
+    16 x 8 m), em rms; entra na banda de duvida"""
     lados = [math.dist(poligono[i], poligono[(i + 1) % 4]) for i in range(4)]
-    longo, curto = QUADRA
     return min(
         math.sqrt(sum((lado - alvo) ** 2 for lado, alvo in zip(lados, alvos)) / 4) * 100
+        for longo, curto in QUADRAS.values()
         for alvos in ((longo, curto, longo, curto), (curto, longo, curto, longo))
     )
 

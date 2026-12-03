@@ -95,6 +95,12 @@ def _homografia(origem, destino):
 # (k ~ 0,03/m): tem solucao fechada. c fica em [0, C_MAX] e tem referencia fraca em C0 (12 m/s),
 # para o voo curto nao inventar arrasto
 C0, SIGMA_C, C_MAX = 0.4, 0.4, 3.0
+# onde a bola pode estar: o ajuste fica dentro disso. com uma camera so a profundidade sai da curva
+# que a gravidade faz na imagem; num voo que curva pouco, o ajuste livre achava o mesmo erro em
+# pixel com a bola a km da camera e a milhares de m/s, e o voo era jogado fora
+GINASIO = ((-12.0, 30.0), (-12.0, 21.0), (-1.0, 25.0))  # x, y, z possiveis da bola, em m
+VEL_MAX = 40.0         # m/s; saque mais forte do volei fica perto de 35
+_LO, _HI = np.array(GINASIO).T
 
 
 def _expoentes(c, tau):
@@ -215,19 +221,31 @@ def _residuos(cam, obs, t0, theta, com_jacobiano=False):
     return r, np.vstack([J, linha_c])
 
 
+def _no_ginasio(theta):
+    """theta com a posicao inicial no GINASIO, a velocidade ate VEL_MAX e o arrasto em [0, C_MAX]"""
+    theta = theta.copy()
+    theta[:3] = np.clip(theta[:3], _LO, _HI)
+    v = np.linalg.norm(theta[3:6])
+    if v > VEL_MAX:
+        theta[3:6] *= VEL_MAX / v
+    theta[6] = np.clip(theta[6], 0.0, C_MAX)
+    return theta
+
+
 def _gauss_newton(cam, obs, t0, theta, voltas=20):
-    """minimiza o erro em pixels (levenberg-marquardt), arrasto em [0, C_MAX]; theta e covariancia"""
+    """minimiza o erro em pixels (levenberg-marquardt) sem sair do ginasio; theta e covariancia"""
     mu = 1e-3
+    theta = _no_ginasio(theta)
     r, J = _residuos(cam, obs, t0, theta, True)
     for _ in range(voltas):
         JtJ = J.T @ J
         passo = np.linalg.lstsq(JtJ + mu * np.diag(np.diag(JtJ)) + 1e-12 * np.eye(7), -J.T @ r, rcond=None)[0]
-        novo = theta + passo
-        novo[6] = np.clip(novo[6], 0.0, C_MAX)
+        novo = _no_ginasio(theta + passo)
         r_novo, J_novo = _residuos(cam, obs, t0, novo, True)
         if r_novo @ r_novo < r @ r:
+            andou = np.abs(novo - theta).max()
             theta, r, J, mu = novo, r_novo, J_novo, mu / 3
-            if np.abs(passo).max() < 1e-6:
+            if andou < 1e-6:
                 break
         else:
             mu *= 5

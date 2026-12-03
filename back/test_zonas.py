@@ -7,7 +7,7 @@ import numpy as np
 
 import cena_sintetica as cena
 
-from arbitragem import Calibracao, Detector, Zona, arbitrar, banda_de_duvida_cm, calibracao, distancia_cm, sigma_da_distancia_m
+from arbitragem import Calibracao, Detector, Zona, arbitrar, medida_oficial, banda_de_duvida_cm, calibracao, distancia_cm, sigma_da_distancia_m
 from kafka_bridge import TOPICO_POSICAO, KafkaBridge, motivo_invalido
 from zonas import (Registro, ZonaInvalida, erro_quadra_cm,
                    pontos_para_metros, validar_quadra)
@@ -114,5 +114,12 @@ ponte._tratar_contrato(TOPICO_POSICAO, base)
 ponte._tratar_contrato(TOPICO_POSICAO, base)
 ponte._tratar_contrato(TOPICO_POSICAO, base | {"message_id": "m2", "schema_version": "2.0"})
 assert len(recebidas) == 1, recebidas
+
+# areia: 16 x 8 m. sem zona salva vale a medida oficial da modalidade; desenho de praia nao erra
+areia = medida_oficial("areia")
+assert erro_quadra_cm(areia.poligono) < 1e-3
+assert arbitrar((17.0, 4.0), 5.0, "cam0", "cal", 1, "t", areia)["veredito"] == "fora"
+assert arbitrar((17.0, 4.0), 5.0, "cam0", "cal", 1, "t", medida_oficial())["veredito"] == "dentro"
+assert arbitrar((9.0, 4.0), 5.0, "cam0", "cal", 1, "t", areia)["lado"] == "B", "rede em x = 8"
 
 print("zonas ok")

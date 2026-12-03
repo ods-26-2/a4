@@ -29,7 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from arbitragem import Detector, calibracao
+from arbitragem import Detector, calibracao, medida_oficial
 from kafka_bridge import KafkaBridge
 from zonas import TOLERANCIA_CM, Registro, ZonaInvalida, erro_quadra_cm, pontos_para_metros, validar_quadra
 
@@ -65,6 +65,10 @@ origem_relogio: dict[str, tuple[str, float]] = {}    # source_id -> (session_id,
 # último ods.session.started: started_at amarra o captured_at dos lances à posição no vídeo
 sessao_p6: dict[str, Any] | None = None
 clipes_pedidos: dict[str, str] = {}                  # message_id do ods.s4.capture.command -> decisao_id
+# ods.i2.tracks dos ultimos quadros por (camera, sessao): frame_index -> track_id -> predicted, bbox e
+# confidence, para completar o ods.s1.position do mesmo quadro (desvio temporario, ver kafka_bridge)
+rastros_i2: dict[tuple[str, str], dict[int, dict[str, dict[str, Any]]]] = {}
+RASTROS_QUADROS = 60                                 # ~2 s: o S1 publica o mesmo quadro logo depois
 # bolas que o S1 mandou na sessao em curso, no tempo do video, para o player desenhar (6c: a
 # sobreposicao na tela sai de S1): [(video_s, [[u, v, em_jogo], ...])], em ordem de tempo
 deteccoes_p6: list[tuple[float, list]] = []
@@ -83,8 +87,10 @@ I1_HEARTBEAT_S = 20.0                                # o I1 solta a vez em 60 s 
 trava = threading.RLock()
 
 
-def agora():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+def agora(t: float | None = None):
+    """ISO 8601 UTC em milissegundos de t (segundos epoch), ou de agora"""
+    return datetime.fromtimestamp(time.time() if t is None else t, timezone.utc).isoformat(
+        timespec="milliseconds").replace("+00:00", "Z")
 
 
 def salvar_partidas():
@@ -264,6 +270,11 @@ def receber_decisao_automatica(decisao: dict[str, Any]):
         log.warning("Decisão automática ignorada: nenhuma partida aberta para source_id=%s", source_id)
         return
     p = candidatas[-1]
+    # a posicao do lance no video vai junto e fica salva com a partida: a sessao do player so existe na
+    # memoria, e o back que reinicia perderia o replay de todos os lances ja decididos
+    if sessao_p6 is not None and "instante" in decisao:
+        inicio = datetime.fromisoformat(sessao_p6["started_at"].replace("Z", "+00:00")).timestamp()
+        decisao["video_s"] = round(datetime.fromisoformat(decisao["instante"].replace("Z", "+00:00")).timestamp() - inicio, 3)
     if adicionar_decisao(p, decisao):
         log.info("Decisão automática %s adicionada à partida %s", decisao.get("decisao_id"), p["id"])
 
@@ -278,6 +289,7 @@ def receber_calibracao(envelope: dict[str, Any]):
 
 def tempo_do_quadro(envelope: dict[str, Any]) -> float:
     """captured_at em segundos epoch; nas cameras de RELOGIO_QUADRO, frame_index/fps"""
+    global sessao_p6
     t_s = datetime.fromisoformat(envelope["captured_at"].replace("Z", "+00:00")).timestamp()
     fps = RELOGIO_QUADRO.get(envelope["source_id"])
     if not fps:
@@ -287,7 +299,31 @@ def tempo_do_quadro(envelope: dict[str, Any]) -> float:
     if sessao != envelope["session_id"]:
         sessao, origem = envelope["session_id"], t_s - n / fps
         origem_relogio[envelope["source_id"]] = (sessao, origem)
+    # ponytail: sem P6, ninguem publica ods.session.started desta camera; o relogio faz a sessao do
+    # player: o video comeca na origem e a camera esta no quadro n agora (o ao vivo segue o I1).
+    # Um ods.session.started de verdade tem preferencia. Sai junto com o RELOGIO_QUADRO
+    if sessao_p6 is None or sessao_p6.get("relogio"):
+        if sessao_p6 is None or sessao_p6["session_id"] != sessao:
+            deteccoes_p6.clear()                      # volta nova do video: o tempo recomeca
+        sessao_p6 = {"session_id": sessao, "started_at": agora(origem),
+                     "publicada_em": agora(time.time() - n / fps), "relogio": True}
     return origem + n / fps
+
+
+@sob_trava
+def receber_rastros(envelope: dict[str, Any]):
+    """guarda o ods.i2.tracks da camera de uma partida aberta, para o receber_posicao completar o S1"""
+    source_id = envelope["source_id"]
+    if not any(not p["encerrada"] and p["source_id"] == source_id for p in partidas.values()):
+        return
+    chave = (source_id, envelope["session_id"])
+    for velha in [k for k in rastros_i2 if k[0] == source_id and k != chave]:
+        del rastros_i2[velha]                         # sessao nova da camera: a anterior nao vale
+    por_quadro = rastros_i2.setdefault(chave, {})
+    por_quadro[envelope["payload"]["frame_index"]] = {
+        r["track_id"]: {k: r.get(k) for k in ("predicted", "bbox", "confidence")} for r in envelope["payload"]["tracks"]}
+    for n in list(por_quadro)[:-RASTROS_QUADROS]:
+        del por_quadro[n]
 
 
 @sob_trava
@@ -295,7 +331,8 @@ def receber_posicao(envelope: dict[str, Any]):
     """Recebe ods.s1.position e passa a bola pela regra, usando a zona salva da câmera."""
     source_id = envelope["source_id"]
     # o barramento é compartilhado: só interessa a câmera de uma partida aberta aqui
-    if not any(not p["encerrada"] and p["source_id"] == source_id for p in partidas.values()):
+    aberta = next((p for p in reversed(partidas.values()) if not p["encerrada"] and p["source_id"] == source_id), None)
+    if aberta is None:
         return
     t_s = tempo_do_quadro(envelope)
     # todas as bolas do quadro juntas: a bola em jogo e a que voa, nao um track_id
@@ -309,7 +346,10 @@ def receber_posicao(envelope: dict[str, Any]):
         if detectores.get(source_id, (None,))[0] != sessao:
             detectores[source_id] = (sessao, Detector())  # sessão nova: os track_id antigos não valem
         detector = detectores[source_id][1]
-        decisao = detector.quadro(cal, t_s, pontos, registro.atual(source_id))
+        i2 = rastros_i2.get((source_id, sessao), {}).get(envelope["payload"]["frame_index"], {})
+        # sem zona desenhada, a quadra oficial da modalidade da partida (a de praia e menor)
+        zona = registro.atual(source_id) or medida_oficial(aberta.get("modalidade", "quadra"))
+        decisao = detector.quadro(cal, t_s, [(tid, px, i2.get(tid)) for tid, px in pontos], zona)
         if detector.arco is not None and detector.arco.fim == t_s:
             em_jogo = detector.arco.obs[-1][3]           # o ponto que entrou no voo da bola
         if decisao:
@@ -409,7 +449,8 @@ async def ciclo(_app):
             # o placar e a correcao manual seguem sem a calibracao; o /health mostra o que carregou
             log.exception("Calibração %s fixada na build não carregou do registro %s", versao, registro.raiz)
     if KAFKA_HABILITADO:
-        kafka = KafkaBridge(receber_calibracao, receber_posicao, receber_sessao, receber_clipe)
+        kafka = KafkaBridge(receber_calibracao, receber_posicao, receber_sessao, receber_clipe,
+                            ao_receber_rastros=receber_rastros)
         try:
             kafka.start()
         except Exception:

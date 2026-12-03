@@ -3,7 +3,10 @@
 # O servico i3 daqui fica para calibrar no registro desta VM, que e o que o back carrega ao subir.
 #   na VM, com i3 e a4 lado a lado:   cd a4 && docker compose -f compose.nuvem.yml up -d --build --remove-orphans
 #   a4/.env (o compose le sozinho): IP_PUBLICO e A4_TOKEN; opcionais KAFKA, A4_CALIBRACOES, A4_S4_MEDIA_URL,
-#   A4_RELOGIO_QUADRO (INV1:29.97: tempo pelo frame_index enquanto o I1 da Jetson carimba na hora da leitura)
+#   A4_RELOGIO_QUADRO (INV1:29.97: tempo pelo frame_index enquanto o I1 da Jetson carimba na hora da leitura),
+#   A4_P6_VIDEO (/p6/INV1.mp4: copia em a4/p6 do video que o I1 da Jetson le, para o player e o replay;
+#   com o indice no comeco: ffmpeg -i video.mp4 -c copy -movflags +faststart a4/p6/INV1.mp4. Um mp4
+#   fragmentado obriga o navegador a varrer o arquivo em pedidos HTTP e a tela fica preta pela internet)
 #
 # calibracao (6c, secao 3): o I3 grava o CALIBRATION no registro, anuncia em ods.artifact.published e
 # manda o conteudo em ods.i3.calibration; o back aplica na hora. a versao fixada em A4_CALIBRACOES e
@@ -29,9 +32,10 @@ services:
       A4_CALIBRACOES: ${A4_CALIBRACOES:-}
       A4_S4_MEDIA_URL: ${A4_S4_MEDIA_URL:-}
       A4_RELOGIO_QUADRO: ${A4_RELOGIO_QUADRO:-}
+      A4_P6_VIDEO: ${A4_P6_VIDEO:-}
       A4_DADOS_DIR: /dados
       A4_ARTEFATOS_DIR: /registro
-    volumes: [dados:/dados, registro:/registro]
+    volumes: [dados:/dados, registro:/registro, ./p6:/p6:ro]
 
   front:
     build:

@@ -26,6 +26,10 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
   const relogio = useRef<[number, number][]>([]); // [Date.now(), currentTime] do ao vivo
   const aoVivo = useRef(true);
   const sessao = useRef<SessaoP6 | null>(null);
+  // ritmo da analise (segundos de video por segundo de relogio): o ao vivo toca nele em vez de saltar.
+  // publicada_em = agora - posicao da camera no video, entao anda quando a camera fica atras do relogio
+  const ritmo = useRef(1);
+  const leitura = useRef<{ t: number; pub: number; id: string } | null>(null);
   const fimReplay = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [modo, setModo] = useState<"ao vivo" | "replay">("ao vivo");
   const [gravacao, setGravacao] = useState<string | null>(null);
@@ -49,6 +53,15 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
       try {
         const p6 = await estadoP6();
         sessao.current = p6.sessao;
+        const s = p6.sessao;
+        if (s) {
+          const agora = Date.now(), pub = Date.parse(s.publicada_em), ant = leitura.current;
+          if (ant && ant.id === s.session_id && agora - ant.t > 500) {
+            const r = 1 - (pub - ant.pub) / (agora - ant.t);
+            ritmo.current = Math.min(1, Math.max(0.1, 0.7 * ritmo.current + 0.3 * r));
+          }
+          leitura.current = { t: agora, pub, id: s.session_id };
+        }
         if (ativo && p6.video) setGravacao(p6.video);
       } catch {
         // back fora do ar: o estado do P7 abaixo avisa
@@ -112,8 +125,8 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
         }
         // onde o A4 calculou o quique, perto do instante do lance
         const s = sessao.current;
-        if (lance?.point_px && s) {
-          const tl = (Date.parse(lance.instante) - Date.parse(s.started_at)) / 1000;
+        const tl = lance?.video_s ?? (s && lance ? (Date.parse(lance.instante) - Date.parse(s.started_at)) / 1000 : null);
+        if (lance?.point_px && tl !== null) {
           if (Math.abs(t - tl) < 0.6) {
             g.beginPath();
             g.arc(ox + lance.point_px[0] * esc, oy + lance.point_px[1] * esc, 16, 0, 2 * Math.PI);
@@ -137,6 +150,7 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
   function marcar() {
     const v = video.current;
     if (!v || !aoVivo.current) return;
+    if (Math.abs(v.playbackRate - ritmo.current) > 0.02) v.playbackRate = ritmo.current;
     const s = sessao.current;
     if (s) {
       // o quadro que a camera mandou ao I1 ha ATRASO_S; corrige se escorregar mais de 1 s
@@ -166,17 +180,19 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
     const alvo = Date.parse(lance.instante);
     const marca = relogio.current.findLast(([t]) => t <= alvo);
     const s = sessao.current;
-    if (!s && !marca) return aviso("Esse lance é de antes desta tela abrir o vídeo; não há gravação dele");
-    const instante = s ? (alvo - Date.parse(s.started_at)) / 1000 : (marca![1] + (alvo - marca![0]) / 1000) % v.duration;
+    // a posicao gravada no lance vale mesmo sem a sessao (back reiniciado, partida encerrada)
+    if (lance.video_s === undefined && !s && !marca) return aviso("Esse lance é de antes desta tela abrir o vídeo; não há gravação dele");
+    const instante = lance.video_s ?? (s ? (alvo - Date.parse(s.started_at)) / 1000 : (marca![1] + (alvo - marca![0]) / 1000) % v.duration);
     if (instante < 0 || instante > v.duration) return aviso("Esse lance não é da gravação que está tocando");
     const volta = { t: Date.now(), pos: v.currentTime };
     aoVivo.current = false;
     setModo("replay");
+    v.playbackRate = 1;                                   // o replay do lance e na velocidade do jogo
     v.currentTime = Math.max(0, instante - ANTES_S);
     clearTimeout(fimReplay.current);
     fimReplay.current = setTimeout(() => {
       // volta para onde o ao vivo estaria se não tivesse parado
-      v.currentTime = (volta.pos + (Date.now() - volta.t) / 1000) % v.duration;   // ja com o atraso
+      v.currentTime = (volta.pos + ritmo.current * (Date.now() - volta.t) / 1000) % v.duration;   // ja com o atraso
       aoVivo.current = true;
       setModo("ao vivo");
     }, (ANTES_S + DEPOIS_S) * 1000);

@@ -17,6 +17,9 @@ export interface Decisao {
   zones_version?: string | null; // versao da zona; null quando valeu a medida oficial
   clip?: ClipeS4; // replay do lance pelo S4 (ods.s4.clip), quando ja chegou
   point_px?: [number, number]; // onde o A4 calculou o quique, no quadro da camera
+  video_s?: number; // posicao do lance no video da camera, gravada quando foi decidido
+  veredito_imagem?: Veredito; // o que o quique na imagem diz, quando o lance saiu em duvida so por ele
+  motivo?: string; // por que o lance pede o arbitro, quando nao e a margem de erro
   origem: "automatica" | "corrigida";
   operador: string | null;
   veredito_automatico: Veredito | null;

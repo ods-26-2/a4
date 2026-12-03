@@ -43,7 +43,7 @@ export default function LanceAtual({ d, aoCorrigir, aoDesfazer }: Props) {
       {/* "duvida" nao e erro: a banda cruzou a linha e o arbitro precisa decidir */}
       <div className={s.reserva}>
         {emDuvida && (
-          <p className={s.aviso}>A margem de erro cruza a linha. Decida este lance: dentro ou fora.</p>
+          <p className={s.aviso}>{d.motivo ?? "A margem de erro cruza a linha. Decida este lance: dentro ou fora."}</p>
         )}
       </div>
 

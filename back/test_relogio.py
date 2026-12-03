@@ -26,3 +26,14 @@ c0 = main.tempo_do_quadro(env("cam0", "s1", 0, "2026-11-25T23:00:00.000Z"))
 c30 = main.tempo_do_quadro(env("cam0", "s1", 30, "2026-11-25T23:00:02.000Z"))
 assert abs(c30 - c0 - 2.0) < 1e-9, c30 - c0
 print("relogio ok")
+
+# sem ods.session.started, o relogio faz a sessao do player: o lance cai em instante - started_at
+main.sessao_p6 = None
+t = main.tempo_do_quadro(env("INV1", "s3", 60, "2026-11-25T23:10:00.000Z"))
+inicio = main.datetime.fromisoformat(main.sessao_p6["started_at"].replace("Z", "+00:00")).timestamp()
+assert main.sessao_p6["session_id"] == "s3" and abs(t - inicio - 2.0) < 1e-3, (t - inicio)
+# um ods.session.started de verdade tem preferencia
+main.sessao_p6 = {"session_id": "p6", "started_at": "2026-11-25T23:00:00.000Z", "publicada_em": "2026-11-25T23:00:00.000Z"}
+main.tempo_do_quadro(env("INV1", "s3", 61, "2026-11-25T23:10:00.033Z"))
+assert main.sessao_p6["session_id"] == "p6"
+print("sessao do player pelo relogio ok")

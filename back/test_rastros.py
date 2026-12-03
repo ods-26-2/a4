@@ -71,9 +71,27 @@ assert lances(p, evs[20:]) == [], "ods.session.started tem que zerar o voo em an
 
 # sobreposicao do player: as bolas da sessao em curso, no tempo do video, com a do voo marcada
 main.receber_sessao({"session_id": "s-7", "published_at": iso(T0), "payload": {"sources": ["cam0"], "started_at": iso(T0)}})
-lances(main.nova_partida(source_id="cam0"), envelopes(QUIQUE, sessao="s-7"))
+(d,) = lances(main.nova_partida(source_id="cam0"), envelopes(QUIQUE, sessao="s-7"))
+# o lance guarda a propria posicao no video: o replay nao depende da sessao, que some quando o back reinicia
+assert abs(d["video_s"] - 1.0) < 0.02, d.get("video_s")
 ds = main.deteccoes_do_p6(0.5, 1.5)
 assert ds and all(len(b) == 3 for d in ds for b in d["bolas"]), ds[:2]
 assert any(b[2] for d in ds for b in d["bolas"]), "a bola que entrou no voo tem que vir marcada"
+
+# ods.i2.tracks junto (desvio temporario da 6c): o A4 completa a posicao do S1 com predicted e bbox; o
+# ponto que o I2 inventou nao entra no V, e a caixa vai junto para o tamanho da bola
+def rastro(n, previsto, sessao="s-8"):
+    return {"message_id": str(uuid.uuid4()), "schema": "ods.i2.tracks", "source_id": "cam0", "session_id": sessao,
+            "captured_at": iso(T0 + n / cena.FPS), "payload": {"frame_index": n, "tracks": [
+                {"track_id": "t-ball-0001", "class": "ball", "state": "CONFIRMED", "predicted": previsto,
+                 "confidence": 0.8, "point_px": [600, 300 + n], "bbox": [594, 288 + n, 606, 300 + n]}]}}
+
+
+main.nova_partida(source_id="cam0")
+for n, ev in enumerate(list(envelopes([(k / cena.FPS, (600.0, 300.0 + k)) for k in range(3)], sessao="s-8"))[:3]):
+    main.receber_rastros(rastro(n, previsto=(n == 1)))
+    main.receber_posicao(ev)
+(c,) = main.detectores["cam0"][1].trilhas
+assert [(p[2], p[3]) for p in c["pts"]] == [(300.0, 12), (302.0, 12)], c
 
 print("rastros ok")

@@ -21,6 +21,10 @@ TOPICO_COMANDO_P7 = "ods.p7.move.command"
 TOPICO_ESTADO_P7 = "ods.p7.state"
 TOPICO_CALIBRACAO = "ods.i3.calibration"
 TOPICO_POSICAO = "ods.s1.position"
+# ponytail: desvio temporario da 6c, que nao poe o A4 entre os consumidores de ods.i2.tracks. o
+# ods.s1.position nao traz predicted nem bbox, e o quique na imagem precisa dos dois; sai quando o S1
+# repassar esses campos (pedido ao VER-6)
+TOPICO_RASTROS = "ods.i2.tracks"
 TOPICO_SESSAO = "ods.session.started"
 TOPICO_CAPTURA_S4 = "ods.s4.capture.command"
 TOPICO_CLIPE_S4 = "ods.s4.clip"
@@ -76,6 +80,7 @@ class KafkaBridge:
         ao_receber_posicao: Callable[[dict[str, Any]], None] | None = None,
         ao_receber_sessao: Callable[[dict[str, Any]], None] | None = None,
         ao_receber_clipe: Callable[[dict[str, Any]], None] | None = None,
+        ao_receber_rastros: Callable[[dict[str, Any]], None] | None = None,
     ):
         # sem endereço embutido: o broker é configuração da build (local, Jetson 172.18.4.56:9092...)
         self.bootstrap = os.getenv("A4_KAFKA_BOOTSTRAP_SERVERS")
@@ -84,7 +89,7 @@ class KafkaBridge:
         self.grupo = os.getenv("A4_KAFKA_GROUP_ID") or f"A4-{uuid.uuid4().hex[:8]}"
         self._ao_receber = {topico: f for topico, f in ((TOPICO_CALIBRACAO, ao_receber_calibracao),
                             (TOPICO_POSICAO, ao_receber_posicao), (TOPICO_SESSAO, ao_receber_sessao),
-                            (TOPICO_CLIPE_S4, ao_receber_clipe)) if f}
+                            (TOPICO_CLIPE_S4, ao_receber_clipe), (TOPICO_RASTROS, ao_receber_rastros)) if f}
         self._vistos: OrderedDict[str, None] = OrderedDict()
         self._producer = None
         self._consumer = None
