@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Campeonato from "@/components/Campeonato";
 import Gestao from "@/components/Gestao";
 import LanceAtual from "@/components/LanceAtual";
 import ListaLances from "@/components/ListaLances";
@@ -23,10 +24,16 @@ export default function Home() {
   // ?partida=<id> abre a partida do link, para quem acompanha o jogo de outro lugar
   const [partidaId, setPartidaId] = useState(() =>
     (typeof window !== "undefined" && new URLSearchParams(location.search).get("partida")) || PARTIDA_INICIAL);
-  const [aba, setAba] = useState<"partida" | "gestao">("partida");
+  const [aba, setAba] = useState<"partida" | "campeonato" | "gestao">("partida");
+  const [campeonatoId, setCampeonatoId] = useState<string | null>(null);
   const [escolhido, setEscolhido] = useState<string>();
   const { partida, offline, trocar } = usePartida(partidaId);
   const { aviso, avisar } = useAviso();
+
+  const abrirPartida = (id: string) => {
+    setPartidaId(id); setEscolhido(undefined); setAba("partida");
+    history.replaceState(null, "", `?partida=${id}`); // o endereco vira o link da partida
+  };
 
   // sem escolha (ou escolha que sumiu), o foco acompanha o lance mais novo
   const lance = partida?.decisoes.find((d) => d.decisao_id === escolhido) ?? partida?.decisoes.at(-1);
@@ -46,6 +53,7 @@ export default function Home() {
         <h1>A4 · Arbitragem</h1>
         <nav className={s.abas} aria-label="Telas">
           <button aria-current={aba === "partida"} onClick={() => setAba("partida")}>Partida</button>
+          <button aria-current={aba === "campeonato"} onClick={() => setAba("campeonato")}>Campeonato</button>
           <button aria-current={aba === "gestao"} onClick={() => setAba("gestao")}>Gestão</button>
         </nav>
         <span className={`${s.conexao} ${offline ? s.offline : ""}`}>
@@ -53,14 +61,18 @@ export default function Home() {
         </span>
       </header>
 
-      {aba === "gestao" ? (
+      {aba === "campeonato" ? (
+        <Campeonato
+          campeonatoId={campeonatoId}
+          aoEscolher={setCampeonatoId}
+          aoAbrirPartida={abrirPartida}
+          aviso={avisar}
+        />
+      ) : aba === "gestao" ? (
         <Gestao
           partida={partida}
           aviso={avisar}
-          aoCriar={(p) => {
-            setPartidaId(p.id); setEscolhido(undefined); setAba("partida");
-            history.replaceState(null, "", `?partida=${p.id}`); // o endereco vira o link da partida
-          }}
+          aoCriar={(p) => abrirPartida(p.id)}
           aoEncerrar={trocar}
         />
       ) : !partida ? (
