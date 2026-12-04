@@ -29,17 +29,19 @@ assert camp.pontos_fivb("quadra", 2) == (2, 1)
 assert camp.pontos_fivb("areia", 0) == (2, 1) and camp.pontos_fivb("areia", 1) == (2, 1)
 
 
-def lance(lado_ponto):
-    """fora no lado X da ponto ao X"""
-    return {"veredito": "fora", "lado": lado_ponto, "source_id": "cam0"}
+def lance(metade):
+    """fora na metade X da ponto ao time que esta nela"""
+    return {"veredito": "fora", "lado": metade, "source_id": "cam0"}
 
 
 def jogar(pid, sequencia):
-    """sequencia: [("A", 21), ("B", 19), ...] pontos seguidos para cada lado"""
+    """sequencia: [("A", 21), ("B", 19), ...] pontos seguidos para cada time; a bola cai fora na metade em
+    que o time esta naquele ponto (os times trocam de quadra durante o set)"""
     p = main.partidas[pid]
-    for lado, n in sequencia:
+    for time, n in sequencia:
         for _ in range(n):
-            main.adicionar_decisao(p, lance(lado) | {"decisao_id": f"{pid}-{len(p['decisoes'])}"})
+            metade = "A" if main.placar(p)["na_metade_a"] == time else "B"
+            main.adicionar_decisao(p, lance(metade) | {"decisao_id": f"{pid}-{len(p['decisoes'])}"})
     return p
 
 

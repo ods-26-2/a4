@@ -10,6 +10,7 @@ Com A4_TOKEN definido, as rotas que alteram o jogo exigem `Authorization: Bearer
 """
 import asyncio
 import bisect
+import collections
 import functools
 import json
 import logging
@@ -30,7 +31,11 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 import campeonato as camp
-from arbitragem import Detector, calibracao, medida_oficial
+import numpy as np
+
+from arbitragem import QUADRAS, Detector, calibracao, medida_oficial, para_metros
+from jogadores import Jogadores
+from praia import Areia
 from kafka_bridge import KafkaBridge
 from zonas import TOLERANCIA_CM, Registro, ZonaInvalida, erro_quadra_cm, pontos_para_metros, validar_quadra
 
@@ -59,6 +64,7 @@ RELOGIO_QUADRO = {cam.strip(): float(fps) for cam, fps in
 
 partidas: dict[str, dict[str, Any]] = {}
 campeonatos: dict[str, dict[str, Any]] = {}
+equipes: dict[str, dict[str, Any]] = {}             # id -> {id, nome, jogadores: [2 nomes], criada_em}
 kafka: KafkaBridge | None = None
 registro = Registro()
 calibracoes: dict[str, Any] = {}                     # source_id -> Calibracao mais recente
@@ -72,9 +78,14 @@ clipes_pedidos: dict[str, str] = {}                  # message_id do ods.s4.capt
 rastros_i2: dict[tuple[str, str], dict[int, dict[str, dict[str, Any]]]] = {}
 RASTROS_QUADROS = 60                                 # ~2 s: o S1 publica o mesmo quadro logo depois
 # bolas que o S1 mandou na sessao em curso, no tempo do video, para o player desenhar (6c: a
-# sobreposicao na tela sai de S1): [(video_s, [[u, v, em_jogo], ...])], em ordem de tempo
-deteccoes_p6: list[tuple[float, list]] = []
+# sobreposicao na tela sai de S1): [(video_s, [[u, v, em_jogo], ...], jogadores, bola_m)], em ordem de tempo;
+# bola_m e o ponto do voo 3D em curso (x, y, z) e jogadores os da quadra (jogadores.py)
+deteccoes_p6: list[tuple[float, list, list, list | None]] = []
+jogadores_cam: dict[str, tuple[str, Jogadores]] = {}  # source_id -> (sessao, jogadores numerados)
+areias: dict[str, tuple[str, Areia]] = {}            # source_id -> (sessao, bola 3D e rally da areia)
 MAX_DETECCOES = 20000                                # ~11 min de jogo a 30 quadros/s
+# os toques da areia no tempo do video da sessao (o player rotula "ATK P3" na hora): video_s -> toque
+toques_p6: dict[float, dict] = {}
 # endereco da API HTTP do S4 (ex. http://jetson:18084): o player toca o clipe em
 # <base>/api/v1/clips/<clip_id>/media, a rota do S4 que serve o arquivo (o media_uri e so o nome)
 S4_MIDIA_URL = os.getenv("A4_S4_MEDIA_URL", "").rstrip("/")
@@ -84,6 +95,7 @@ REPLAY_ANTES_S, REPLAY_DEPOIS_S = 3.0, 2.0
 ARQUIVO_PARTIDAS = Path(os.getenv("A4_DADOS_DIR") or Path(__file__).parent / "dados") / "partidas.json"
 # campeonatos: times, tabela de jogos e o resultado de cada jogo; o ranking sai deste arquivo
 ARQUIVO_CAMPEONATOS = ARQUIVO_PARTIDAS.with_name("campeonatos.json")
+ARQUIVO_EQUIPES = ARQUIVO_PARTIDAS.with_name("equipes.json")
 # token do árbitro: sem ele definido, a API fica aberta (desenvolvimento local)
 TOKEN = os.getenv("A4_TOKEN") or None
 I1_HEARTBEAT_S = 20.0                                # o I1 solta a vez em 60 s sem HEARTBEAT
@@ -124,6 +136,31 @@ def carregar_campeonatos():
         guardado = ARQUIVO_CAMPEONATOS.with_name(f"campeonatos-ilegivel-{int(time.time())}.json")
         ARQUIVO_CAMPEONATOS.rename(guardado)
         log.exception("Arquivo de campeonatos ilegível; guardado em %s", guardado)
+
+
+def salvar_equipes():
+    gravar_json(ARQUIVO_EQUIPES, list(equipes.values()))
+
+
+def carregar_equipes():
+    """equipes salvas; arquivo ilegível é guardado à parte, como o de partidas"""
+    if not ARQUIVO_EQUIPES.is_file():
+        return
+    try:
+        salvas = json.loads(ARQUIVO_EQUIPES.read_text(encoding="utf-8"))
+        with trava:
+            equipes.update({e["id"]: e for e in salvas})
+        log.info("%d equipes carregadas de %s", len(salvas), ARQUIVO_EQUIPES)
+    except (OSError, ValueError, KeyError, TypeError):
+        guardado = ARQUIVO_EQUIPES.with_name(f"equipes-ilegivel-{int(time.time())}.json")
+        ARQUIVO_EQUIPES.rename(guardado)
+        log.exception("Arquivo de equipes ilegível; guardado em %s", guardado)
+
+
+def jogadores_de(nome_time):
+    """os jogadores da equipe cadastrada com esse nome (a partida guarda o nome do time), ou []"""
+    chave = nome_time.strip().casefold()
+    return next((list(e["jogadores"]) for e in equipes.values() if e["nome"].casefold() == chave), [])
 
 
 def salvar_partidas():
@@ -175,7 +212,7 @@ def nova_partida(time_a="Time A", time_b="Time B", source_id="cam0", pid=None,
                  modalidade="quadra", saque_inicial="A"):
     p = {"id": pid or str(uuid.uuid4()), "time_a": time_a, "time_b": time_b,
          "source_id": source_id, "modalidade": modalidade, "saque_inicial": saque_inicial,
-         "encerrada": False, "decisoes": [], "versao": 0}
+         "encerrada": False, "decisoes": [], "versao": 0, "criada_em": agora()}
     with trava:
         partidas[p["id"]] = p
         salvar_partidas()
@@ -199,15 +236,31 @@ def preparar_demo(modalidade=None, saque=None):
     return nova_partida(pid="demo", modalidade=modalidade, saque_inicial=saque)
 
 
-def ganhador(d):
-    """Dentro no lado A dá ponto ao B; fora dá ponto ao lado onde quicou."""
-    if d["anulada"] or d["veredito"] == "duvida":
+def outro_lado(x):
+    return "B" if x == "A" else "A"
+
+
+def ganhador(d, na_a="A"):
+    """d["lado"] é a metade da quadra onde a bola quicou (A: antes da rede); na_a, o time que estava na
+    metade A naquele lance. Dentro dá ponto ao time da outra metade. Fora: perde quem tocou por último
+    (d["ultimo_toque"], areia); sem toque visto, ganha o time da metade onde quicou (supõe que o outro bateu)."""
+    if d["anulada"]:
         return None
-    outro = "B" if d["lado"] == "A" else "A"
-    return outro if d["veredito"] == "dentro" else d["lado"]
+    if d.get("ponto_para"):
+        return d["ponto_para"]                       # ponto marcado pelo arbitro: o time escolhido
+    if d["veredito"] == "duvida":
+        return None
+    time = na_a if d["lado"] == "A" else outro_lado(na_a)
+    if d["veredito"] == "dentro":
+        return outro_lado(time)
+    ultimo = d.get("ultimo_toque")
+    if ultimo and ultimo.get("metade") in ("A", "B"):
+        tocou = na_a if ultimo["metade"] == "A" else outro_lado(na_a)
+        return outro_lado(tocou)
+    return time
 
 
-def placar(p):
+def placar(p, metades=None):
     """Calcula o placar do zero a partir das decisões válidas, inclusive após correções.
 
     Quadra: melhor de 5, sets a 25 com dois de vantagem, 5º set a 15.
@@ -216,16 +269,29 @@ def placar(p):
     times a partir de `saque_inicial`. O estado é derivado, nunca incrementado por efeitos
     colaterais, então corrigir/anular lance antigo recalcula corretamente o placar inteiro.
     Com a partida decidida, lances seguintes não contam e não há saque.
+    Troca de quadra (FIVB): na areia, a cada 7 pontos somados nos sets 1 e 2 e a cada 5 no 3º; na
+    quadra, a cada set (menos antes do decisivo) e no decisivo quando quem lidera chega a 8. O lado no
+    começo do set que vai a sorteio é escolha: o árbitro inverte à mão (p["inversoes"]), e a inversão
+    vale do lance seguinte em diante, como a troca esquecida (regra 18.2.3). metades, se dada, recebe o
+    time da metade A em cada lance.
     """
     r = regra(p)
+    areia = p.get("modalidade", "quadra") == "areia"
     inicial = p.get("saque_inicial", "A")
+    inversoes = collections.Counter(i["apos"] for i in p.get("inversoes", []))
     sets, pts = {"A": 0, "B": 0}, {"A": 0, "B": 0}
     parciais = []                                        # placar de cada set fechado
     saque, vencedor = inicial, None
-    for d in p["decisoes"]:
-        g = ganhador(d)
+    na_a, troca = "A", False                             # o time na metade A; o último ponto trocou de quadra?
+    for i, d in enumerate(p["decisoes"]):
+        if inversoes[i] % 2:
+            na_a = outro_lado(na_a)
+        if metades is not None:
+            metades.append(na_a)
+        g = ganhador(d, na_a)
         if not g or vencedor:
             continue
+        troca = False
         pts[g] += 1
         saque = g
         n_sets = sets["A"] + sets["B"]
@@ -241,13 +307,37 @@ def placar(p):
             else:
                 # sets ímpares (1º, 3º, 5º) começam com quem sacou primeiro
                 saque = inicial if (n_sets + 1) % 2 == 0 else ("B" if inicial == "A" else "A")
-    return {"sets": sets, "pontos": pts, "parciais": parciais, "saque": saque, "vencedor": vencedor}
+                if not areia and n_sets + 1 != 2 * r["sets_para_vencer"] - 2:
+                    na_a, troca = outro_lado(na_a), True
+        elif areia and (pts["A"] + pts["B"]) % (5 if desempate else 7) == 0:
+            na_a, troca = outro_lado(na_a), True
+        elif not areia and desempate and pts[g] == 8 and pts[outro] < 8:
+            na_a, troca = outro_lado(na_a), True
+    if inversoes[len(p["decisoes"])] % 2:
+        na_a = outro_lado(na_a)
+    return {"sets": sets, "pontos": pts, "parciais": parciais, "saque": saque, "vencedor": vencedor,
+            "na_metade_a": na_a, "troca": troca}
 
 
 def visao(p):
+    """a partida para a tela: cada lance diz o time que estava na metade onde a bola quicou"""
+    metades = []
+    pl = placar(p, metades)
+    decisoes = [d | {"time_na_metade": (na_a if d["lado"] == "A" else outro_lado(na_a)) if d.get("lado") else None}
+                for d, na_a in zip(p["decisoes"], metades)]
     return ({"modalidade": "quadra", "saque_inicial": "A"}
             | {k: v for k, v in p.items() if k != "versao"}
-            | {"placar": placar(p), "regra": regra(p)})
+            | {"decisoes": decisoes, "placar": pl, "regra": regra(p),
+               "jogadores_times": {"A": jogadores_de(p["time_a"]), "B": jogadores_de(p["time_b"])}})
+
+
+def resumo(p):
+    """a partida na lista da pagina inicial: sem os lances, so o que a lista mostra"""
+    pl = placar(p)
+    # partidas salvas antes da modalidade existir sao de quadra (como em regra e visao)
+    return {k: p.get(k) for k in ("id", "time_a", "time_b", "source_id", "encerrada", "criada_em", "campeonato")} | {
+        "modalidade": p.get("modalidade", "quadra"),
+        "lances": len(p["decisoes"]), "placar": {k: pl[k] for k in ("sets", "pontos", "vencedor")}}
 
 
 def buscar(pid):
@@ -377,6 +467,7 @@ def tempo_do_quadro(envelope: dict[str, Any]) -> float:
     if sessao_p6 is None or sessao_p6.get("relogio"):
         if sessao_p6 is None or sessao_p6["session_id"] != sessao:
             deteccoes_p6.clear()                      # volta nova do video: o tempo recomeca
+            toques_p6.clear()
         sessao_p6 = {"session_id": sessao, "started_at": agora(origem),
                      "publicada_em": agora(time.time() - n / fps), "relogio": True}
     return origem + n / fps
@@ -411,31 +502,85 @@ def receber_posicao(envelope: dict[str, Any]):
     # o ods.s1.position nao traz predicted (6c): ponto extrapolado pelo I2 chega como medido. o
     # ajuste do arco descarta o que nao voa, e o I2 so extrapola dentro do horizonte da predicao
     pontos = [(p["track_id"], p["point_px"]) for p in envelope["payload"]["positions"] if p["class"] == "ball"]
-    em_jogo = None
+    pessoas = [p for p in envelope["payload"]["positions"] if p["class"] == "person"]
+    em_jogo, bola_m, jogadores = None, None, []
     cal = calibracoes.get(source_id)
     if cal is not None:
         sessao = envelope["session_id"]
-        if detectores.get(source_id, (None,))[0] != sessao:
-            detectores[source_id] = (sessao, Detector())  # sessão nova: os track_id antigos não valem
-        detector = detectores[source_id][1]
         i2 = rastros_i2.get((source_id, sessao), {}).get(envelope["payload"]["frame_index"], {})
         # sem zona desenhada, a quadra oficial da modalidade da partida (a de praia e menor)
-        zona = registro.atual(source_id) or medida_oficial(aberta.get("modalidade", "quadra"))
-        decisao = detector.quadro(cal, t_s, [(tid, px, i2.get(tid)) for tid, px in pontos], zona)
-        if detector.arco is not None and detector.arco.fim == t_s:
-            em_jogo = detector.arco.obs[-1][3]           # o ponto que entrou no voo da bola
+        modalidade = aberta.get("modalidade", "quadra")
+        zona = registro.atual(source_id) or medida_oficial(modalidade)
+        # jogadores: o pe esta no chao, entao o pixel vai ao chao pela homografia do I3 (6c), sem 3D
+        if jogadores_cam.get(source_id, (None,))[0] != sessao:
+            jogadores_cam[source_id] = (sessao, Jogadores(*QUADRAS[modalidade]))
+        jogadores = jogadores_cam[source_id][1].quadro(
+            [(p["track_id"], p["point_px"], para_metros(cal, p["point_px"]), (i2.get(p["track_id"]) or {}).get("bbox"))
+             for p in pessoas])
+        if modalidade == "areia":
+            # areia: a bola 3D em todo quadro e o rally (praia.py) decidem; a bola nao quica, entao o voo de 8
+            # pontos e o V da quadra nao valem aqui
+            if areias.get(source_id, (None,))[0] != sessao:
+                areias[source_id] = (sessao, Areia(cal, zona, source_id))
+            jogando = {j["track_id"] for j in jogadores}
+            nao_jogam = [(i2.get(p["track_id"]) or {}).get("bbox") for p in pessoas if p["track_id"] not in jogando]
+            cands = candidatas_3d(pontos, i2, nao_jogam)
+            estado, decisao = areias[source_id][1].quadro(t_s, [c for _, c in cands], [tid for tid, _ in cands],
+                                                          jogadores=jogadores)
+            for toque in areias[source_id][1].tirar_toques():
+                guardar_toque(envelope, toque)
+            if estado:
+                bola_m = estado["X"]
+                em_jogo = cands[estado["usado"]][0] if estado["usado"] is not None else None
+        else:
+            if detectores.get(source_id, (None,))[0] != sessao:
+                detectores[source_id] = (sessao, Detector())  # sessão nova: os track_id antigos não valem
+            detector = detectores[source_id][1]
+            decisao = detector.quadro(cal, t_s, [(tid, px, i2.get(tid)) for tid, px in pontos], zona)
+            if detector.arco is not None and detector.arco.fim == t_s:
+                em_jogo = detector.arco.obs[-1][3]           # o ponto que entrou no voo da bola
+                bola_m = [round(float(v), 2) for v in detector.arco.em(t_s)]
         if decisao:
             receber_decisao_automatica(decisao)
-    guardar_deteccoes(envelope, t_s, pontos, em_jogo)
+    guardar_deteccoes(envelope, t_s, pontos, em_jogo, jogadores, bola_m)
 
 
-def guardar_deteccoes(envelope, t_s, pontos, em_jogo):
-    """bolas do quadro no tempo do video da sessao em curso, marcando a que o A4 pos no voo"""
-    if not pontos or sessao_p6 is None or envelope["session_id"] != sessao_p6["session_id"]:
+def candidatas_3d(pontos, i2, nao_jogam):
+    """as bolas do quadro para a bola 3D: (track_id, (u, v, largura)) da caixa que o I2 mediu, a mais confiavel primeiro.
+    fica de fora o ponto que o I2 so previu (o filtro preve pela fisica) e a bola dentro da caixa de quem nao
+    joga (gandula, arbitro): a bola parada na mao dele nao e a do jogo"""
+    saida = []
+    for tid, _ in pontos:
+        info = i2.get(tid) or {}
+        b = info.get("bbox")
+        if not b or info.get("predicted"):
+            continue
+        u, v = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if any(c and c[0] <= u <= c[2] and c[1] <= v <= c[3] for c in nao_jogam):
+            continue
+        saida.append((-(info.get("confidence") or 0.0), tid, (u, v, min(b[2] - b[0], b[3] - b[1]))))
+    return [(tid, c) for _, tid, c in sorted(saida, key=lambda x: x[0])]
+
+
+def guardar_toque(envelope, toque):
+    """o toque no tempo do video da sessao em curso, para o player rotular na hora (no quadro em que aconteceu)"""
+    if sessao_p6 is None or envelope["session_id"] != sessao_p6["session_id"]:
+        return
+    inicio = datetime.fromisoformat(sessao_p6["started_at"].replace("Z", "+00:00")).timestamp()
+    toques_p6[round(toque["t"] - inicio, 3)] = {"numero": toque["numero"], "metade": toque["metade"], "tipo": toque["tipo"],
+                                               "px": [round(float(toque["px"][0]), 1), round(float(toque["px"][1]), 1)]}
+    while len(toques_p6) > 2000:
+        del toques_p6[next(iter(toques_p6))]          # os mais velhos
+
+
+def guardar_deteccoes(envelope, t_s, pontos, em_jogo, jogadores=(), bola_m=None):
+    """bolas e jogadores do quadro no tempo do video da sessao em curso, marcando a bola que o A4 pos no voo"""
+    if not (pontos or jogadores) or sessao_p6 is None or envelope["session_id"] != sessao_p6["session_id"]:
         return
     inicio = datetime.fromisoformat(sessao_p6["started_at"].replace("Z", "+00:00")).timestamp()
     deteccoes_p6.append((round(t_s - inicio, 3),
-                         [[round(px[0], 1), round(px[1], 1), tid == em_jogo] for tid, px in pontos]))
+                         [[round(px[0], 1), round(px[1], 1), tid == em_jogo] for tid, px in pontos],
+                         list(jogadores), bola_m))
     del deteccoes_p6[:-MAX_DETECCOES]
 
 
@@ -447,6 +592,7 @@ def receber_sessao(envelope: dict[str, Any]):
     global sessao_p6
     if sessao_p6 is None or sessao_p6["session_id"] != envelope["session_id"]:
         deteccoes_p6.clear()                          # volta nova do replay: o tempo recomeca
+        toques_p6.clear()
     # ponytail: uma câmera só no player; por source_id se o A4 mostrar duas
     sessao_p6 = {"session_id": envelope["session_id"], "started_at": envelope["payload"]["started_at"],
                  "publicada_em": envelope["published_at"]}
@@ -510,6 +656,7 @@ async def ciclo(_app):
     global kafka
     carregar_partidas()
     carregar_campeonatos()
+    carregar_equipes()
     preparar_demo()
     tarefa = None
     registro.carregar()
@@ -575,6 +722,26 @@ class NovaPartida(BaseModel):
     saque_inicial: Literal["A", "B"] = "A"
 
 
+class NovaEquipe(BaseModel):
+    nome: str = Field(min_length=1, max_length=80)
+    jogadores: list[str] = Field(min_length=2, max_length=2)   # dupla de praia
+
+    @field_validator("nome")
+    @classmethod
+    def _nome(cls, v):
+        if not v.strip():
+            raise ValueError("o nome da equipe não pode ser vazio")
+        return v.strip()
+
+    @field_validator("jogadores")
+    @classmethod
+    def _jogadores(cls, v):
+        v = [j.strip() for j in v]
+        if not all(v) or any(len(j) > 60 for j in v):
+            raise ValueError("cada jogador precisa de um nome (até 60 letras)")
+        return v
+
+
 class NovoCampeonato(BaseModel):
     nome: str = Field(min_length=1, max_length=120)
     modalidade: Literal["quadra", "areia"] = "quadra"
@@ -596,6 +763,15 @@ class NovoCampeonato(BaseModel):
 class InicioJogo(BaseModel):
     source_id: str = Field(default="cam0", min_length=1, max_length=100)
     saque_inicial: Literal["A", "B"] = "A"
+
+
+class PontoManual(BaseModel):
+    time: Literal["A", "B"]
+    operador: str = Field(min_length=1, max_length=100)
+
+
+class Inversao(BaseModel):
+    operador: str = Field(min_length=1, max_length=100)
 
 
 class Correcao(BaseModel):
@@ -633,6 +809,42 @@ def criar(corpo: NovaPartida):
         resposta = visao(p)
     comandar_i1("START")                             # fora da trava: o envio espera o broker
     return resposta
+
+
+@app.get("/partidas")
+def listar_partidas():
+    """a pagina inicial: as em andamento primeiro, depois as encerradas, a mais nova primeiro em cada grupo"""
+    with trava:
+        todas = list(reversed(partidas.values()))
+        return [resumo(p) for p in todas if not p["encerrada"]] + [resumo(p) for p in todas if p["encerrada"]]
+
+
+@app.get("/equipes")
+def listar_equipes():
+    with trava:
+        return list(reversed(equipes.values()))
+
+
+@app.post("/equipes", dependencies=ESCRITA)
+def criar_equipe(corpo: NovaEquipe):
+    with trava:
+        # a partida liga a equipe pelo nome do time: nome repetido deixaria a ligacao ambigua
+        if any(e["nome"].casefold() == corpo.nome.casefold() for e in equipes.values()):
+            raise HTTPException(409, f"já existe uma equipe chamada {corpo.nome}")
+        e = {"id": str(uuid.uuid4()), "nome": corpo.nome, "jogadores": corpo.jogadores, "criada_em": agora()}
+        equipes[e["id"]] = e
+        salvar_equipes()
+        return e
+
+
+@app.post("/equipes/{eid}/remover", dependencies=ESCRITA)
+def remover_equipe(eid: str):
+    with trava:
+        if eid not in equipes:
+            raise HTTPException(404, f"equipe {eid} não existe")
+        del equipes[eid]
+        salvar_equipes()
+        return {"removida": eid}
 
 
 @app.get("/campeonatos")
@@ -715,6 +927,37 @@ def corrigir(did: str, corpo: Correcao):
         return dict(d)
 
 
+@app.post("/partidas/{pid}/ponto", dependencies=ESCRITA)
+def marcar_ponto(pid: str, corpo: PontoManual):
+    """o arbitro marca o ponto do rally que o sistema nao decidiu (a queda ninguem viu): vale para o time
+    escolhido e fica gravado com quem marcou e quando, como lance manual"""
+    with trava:
+        p = buscar(pid)
+        if p["encerrada"]:
+            raise HTTPException(409, "partida encerrada; não é possível marcar ponto")
+        d = {"decisao_id": str(uuid.uuid4()), "veredito": "ponto", "ponto_para": corpo.time, "lado": None,
+             "distancia_cm": 0.0, "banda_cm": 0.0, "position_m": None, "track_id": None, "source_id": p["source_id"],
+             "artifact_version": None, "origem": "manual", "operador": corpo.operador.strip(), "instante": agora()}
+        p["decisoes"].append(d | {"veredito_automatico": None, "anulada": False})
+        areia = areias.get(p["source_id"])
+        if areia is not None:
+            areia[1].fechar_rally()                  # o rally acabou: a bola morta que cai depois nao vira lance
+        return mudou(p)
+
+
+@app.post("/partidas/{pid}/inverter-lados", dependencies=ESCRITA)
+def inverter_lados(pid: str, corpo: Inversao):
+    """o árbitro troca os times de metade a partir do próximo lance: o lado do set no sorteio, ou a troca
+    de quadra que passou da hora (regra 18.2.3). Fica gravado com quem inverteu e quando"""
+    with trava:
+        p = buscar(pid)
+        if p["encerrada"]:
+            raise HTTPException(409, "partida encerrada; não é possível inverter os lados")
+        p.setdefault("inversoes", []).append({"apos": len(p["decisoes"]), "operador": corpo.operador.strip(),
+                                              "instante": agora()})
+        return mudou(p)
+
+
 @app.post("/pontos/{did}/desfazer", dependencies=ESCRITA)
 def desfazer(did: str):
     with trava:
@@ -737,11 +980,37 @@ def video_p6():
 
 @app.get("/p6/deteccoes")
 def deteccoes_do_p6(de: float, ate: float):
-    """bolas do S1 entre de e ate (segundos do video), para a sobreposicao do player"""
+    """bolas e jogadores do S1 entre de e ate (segundos do video), para a sobreposicao do player e o campinho"""
     with trava:
         i = bisect.bisect_left(deteccoes_p6, de, key=lambda d: d[0])
         j = bisect.bisect_right(deteccoes_p6, ate, key=lambda d: d[0])
-        return [{"t": t, "bolas": bolas} for t, bolas in deteccoes_p6[i:j]]
+        return [{"t": t, "bolas": bolas, "jogadores": jog, "bola_m": bola_m, "toque": toques_p6.get(t)}
+                for t, bolas, jog, bola_m in deteccoes_p6[i:j]]
+
+
+@app.get("/p6/malha")
+def malha(source_id: str, modalidade: Literal["quadra", "areia"] = "quadra"):
+    """a quadra oficial da modalidade e uma grade de 1 m (com 2 m de zona livre) no chao, em pixels da camera,
+    pela homografia do I3: mostra onde o sistema acha que o chao esta"""
+    cal = calibracoes.get(source_id)
+    if cal is None:
+        raise HTTPException(404, f"sem calibracao carregada para {source_id}")
+    comprimento, largura = QUADRAS[modalidade]
+    inversa = np.linalg.inv(cal.H)
+
+    def px(x, y):
+        u, v, w = inversa @ np.array([x, y, 1.0])
+        return None if w <= 0 else [round(float(u / w), 1), round(float(v / w), 1)]   # atras da camera: fora
+
+    def linha(*pts):
+        pts = [px(*p) for p in pts]
+        return pts if all(pts) else None
+
+    grade = [linha((x, -2), (x, largura + 2)) for x in range(-2, int(comprimento) + 3)]
+    grade += [linha((-2, y), (comprimento + 2, y)) for y in range(-2, int(largura) + 3)]
+    return {"largura": cal.largura, "altura": cal.altura, "versao": cal.versao,
+            "quadra": linha((0, 0), (comprimento, 0), (comprimento, largura), (0, largura), (0, 0)),
+            "rede": linha((comprimento / 2, 0), (comprimento / 2, largura)), "grade": [g for g in grade if g]}
 
 
 @app.post("/decisoes/{did}/replay", dependencies=ESCRITA)
