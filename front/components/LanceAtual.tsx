@@ -1,11 +1,12 @@
-import type { Decisao, Veredito } from "@/lib/api";
-import { formatarCm, horario, ROTULO } from "@/lib/veredito";
+import type { Decisao, Lado, Veredito } from "@/lib/api";
+import { formatarCm, horario, NOME_TOQUE, ROTULO } from "@/lib/veredito";
 import s from "./LanceAtual.module.css";
 
 interface Props {
   d: Decisao;
   aoCorrigir: (v: Veredito) => void;
   aoDesfazer: () => void;
+  times: Record<Lado, string>; // nome de cada time
 }
 
 /**
@@ -13,7 +14,7 @@ interface Props {
  * de auditoria (calibracao, rastro, operador). Cada bloco tem altura reservada para a tela
  * nao pular quando o veredito muda de dentro para fora ou duvida.
  */
-export default function LanceAtual({ d, aoCorrigir, aoDesfazer }: Props) {
+export default function LanceAtual({ d, aoCorrigir, aoDesfazer, times }: Props) {
   const emDuvida = d.veredito === "duvida" && !d.anulada;
   const outro = d.veredito === "dentro" ? "fora" : "dentro";
 
@@ -32,13 +33,30 @@ export default function LanceAtual({ d, aoCorrigir, aoDesfazer }: Props) {
         <span className={s.veredito}>
           <span>{ROTULO[d.veredito]}</span>
         </span>
-        <div className={s.detalhe}>
-          <strong>
-            {formatarCm(d.distancia_cm)} cm ± {d.banda_cm.toFixed(1).replace(".", ",")} cm
-          </strong>
-          <span>Bola no lado {d.lado} · {origem}</span>
-        </div>
+        {d.veredito === "ponto" ? (
+          <div className={s.detalhe}>
+            <strong>Para {d.ponto_para ? times[d.ponto_para] : "?"}</strong>
+            <span>{d.anulada ? "ponto desfeito" : `marcado por ${d.operador ?? "árbitro"}`}</span>
+          </div>
+        ) : (
+          <div className={s.detalhe}>
+            <strong>
+              {formatarCm(d.distancia_cm)} cm ± {d.banda_cm.toFixed(1).replace(".", ",")} cm
+            </strong>
+            <span>Bola na metade {d.lado}{d.time_na_metade ? ` (${times[d.time_na_metade]})` : ""} · {origem}</span>
+          </div>
+        )}
       </div>
+
+      {d.toques && d.toques.length > 0 && (
+        <ol className={s.rally} aria-label="Toques do rally">
+          {d.toques.map((x, i) => (
+            <li key={i} className={x.metade === "A" ? s.metadeA : s.metadeB}>
+              <b>P{x.numero}</b> {NOME_TOQUE[x.tipo]}
+            </li>
+          ))}
+        </ol>
+      )}
 
       {/* "duvida" nao e erro: a banda cruzou a linha e o arbitro precisa decidir */}
       <div className={s.reserva}>
@@ -48,7 +66,9 @@ export default function LanceAtual({ d, aoCorrigir, aoDesfazer }: Props) {
       </div>
 
       <div className={s.acoes}>
-        {d.anulada ? null : emDuvida ? (
+        {d.anulada ? null : d.veredito === "ponto" ? (
+          <button onClick={aoDesfazer}>Desfazer ponto</button>
+        ) : emDuvida ? (
           <>
             <button className={s.dentro} onClick={() => aoCorrigir("dentro")}>Dentro</button>
             <button className={s.fora} onClick={() => aoCorrigir("fora")}>Fora</button>
@@ -68,10 +88,10 @@ export default function LanceAtual({ d, aoCorrigir, aoDesfazer }: Props) {
       </div>
 
       <dl className={s.meta}>
-        <Dado nome="Calibração" valor={d.artifact_version} />
-        <Dado nome="Rastro" valor={d.track_id} />
+        <Dado nome="Calibração" valor={d.artifact_version ?? "—"} />
+        <Dado nome="Rastro" valor={d.track_id ?? "—"} />
         <Dado nome="Câmera" valor={d.source_id} />
-        <Dado nome="Origem" valor={d.origem === "corrigida" ? "Corrigida" : "Automática"} />
+        <Dado nome="Origem" valor={d.origem === "corrigida" ? "Corrigida" : d.origem === "manual" ? "Marcado pelo árbitro" : "Automática"} />
         <Dado nome="Operador" valor={d.operador ?? "—"} />
         <Dado nome="Lance" valor={`às ${horario(d.instante)}`} />
       </dl>

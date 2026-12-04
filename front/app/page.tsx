@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import Campeonato from "@/components/Campeonato";
-import Gestao from "@/components/Gestao";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import Inicio from "@/components/Inicio";
 import LanceAtual from "@/components/LanceAtual";
 import ListaLances from "@/components/ListaLances";
 import Placar from "@/components/Placar";
@@ -10,30 +11,31 @@ import Quadra from "@/components/Quadra";
 import ReplayCamera from "@/components/ReplayCamera";
 import { usePartida } from "@/hooks/usePartida";
 import { useAviso } from "@/hooks/useAviso";
-import { corrigir, desfazer, type Veredito } from "@/lib/api";
+import { corrigir, desfazer, inverterLados, marcarPonto, type DeteccaoP6, type Veredito } from "@/lib/api";
 import s from "./page.module.css";
 
-const PARTIDA_INICIAL = "demo"; // a unica que o mock cria sozinho
 const OPERADOR = "arbitro"; // TODO: vem do login quando existir
 
-/**
- * Tela do arbitro. Aqui so mora o estado da tela (qual partida, qual lance, qual aba) e
- * a ligacao entre componentes e API; cada bloco visual esta em components/.
- */
+/** / e a pagina inicial (partidas, campeonatos, equipes, cameras); /?partida=<id> e a tela da partida. o
+ * endereco so existe no navegador: o Suspense deixa o resto pre-renderizar enquanto ele nao chega */
 export default function Home() {
-  // ?partida=<id> abre a partida do link, para quem acompanha o jogo de outro lugar
-  const [partidaId, setPartidaId] = useState(() =>
-    (typeof window !== "undefined" && new URLSearchParams(location.search).get("partida")) || PARTIDA_INICIAL);
-  const [aba, setAba] = useState<"partida" | "campeonato" | "gestao">("partida");
-  const [campeonatoId, setCampeonatoId] = useState<string | null>(null);
-  const [escolhido, setEscolhido] = useState<string>();
-  const { partida, offline, trocar } = usePartida(partidaId);
-  const { aviso, avisar } = useAviso();
+  return <Suspense fallback={null}><Telas /></Suspense>;
+}
 
-  const abrirPartida = (id: string) => {
-    setPartidaId(id); setEscolhido(undefined); setAba("partida");
-    history.replaceState(null, "", `?partida=${id}`); // o endereco vira o link da partida
-  };
+function Telas() {
+  const partidaId = useSearchParams().get("partida");
+  return partidaId ? <TelaPartida key={partidaId} id={partidaId} /> : <Inicio />;
+}
+
+/**
+ * Tela do arbitro numa partida. Aqui so mora o estado da tela (qual lance) e a ligacao entre componentes e
+ * API; cada bloco visual esta em components/.
+ */
+function TelaPartida({ id }: { id: string }) {
+  const [escolhido, setEscolhido] = useState<string>();
+  const [cena, setCena] = useState<DeteccaoP6 | null>(null); // o quadro que o player mostra, para o campinho
+  const { partida, offline, trocar } = usePartida(id);
+  const { aviso, avisar } = useAviso();
 
   // sem escolha (ou escolha que sumiu), o foco acompanha o lance mais novo
   const lance = partida?.decisoes.find((d) => d.decisao_id === escolhido) ?? partida?.decisoes.at(-1);
@@ -50,47 +52,31 @@ export default function Home() {
   return (
     <div className={s.pagina}>
       <header className={s.barra}>
+        <Link className={s.voltar} href="/">← Partidas</Link>
         <h1>A4 · Arbitragem</h1>
-        <nav className={s.abas} aria-label="Telas">
-          <button aria-current={aba === "partida"} onClick={() => setAba("partida")}>Partida</button>
-          <button aria-current={aba === "campeonato"} onClick={() => setAba("campeonato")}>Campeonato</button>
-          <button aria-current={aba === "gestao"} onClick={() => setAba("gestao")}>Gestão</button>
-        </nav>
         <span className={`${s.conexao} ${offline ? s.offline : ""}`}>
           <i />{offline ? "Sem conexão com o back" : "Ligado ao back"}
         </span>
       </header>
 
-      {aba === "campeonato" ? (
-        <Campeonato
-          campeonatoId={campeonatoId}
-          aoEscolher={setCampeonatoId}
-          aoAbrirPartida={abrirPartida}
-          aviso={avisar}
-        />
-      ) : aba === "gestao" ? (
-        <Gestao
-          partida={partida}
-          aviso={avisar}
-          aoCriar={(p) => abrirPartida(p.id)}
-          aoEncerrar={trocar}
-        />
-      ) : !partida ? (
+      {!partida ? (
         <p className={s.vazio}>{offline ? "Sem conexão com o back. Ele está rodando?" : "Conectando…"}</p>
       ) : (
         <>
-          <Placar partida={partida} />
+          <Placar partida={partida} aoInverter={() =>
+            tentar(() => inverterLados(partida.id, OPERADOR), "Lados invertidos a partir do próximo lance.")}
+            aoMarcar={(time) => tentar(() => marcarPonto(partida.id, time, OPERADOR),
+              `Ponto marcado para ${time === "A" ? partida.time_a : partida.time_b}.`)} />
           <div className={s.corpo}>
             <div className={s.coluna}>
               {lance ? (
-                <>
-                  <LanceAtual d={lance} aoCorrigir={aoCorrigir} aoDesfazer={aoDesfazer} />
-                  <Quadra d={lance} />
-                </>
+                <LanceAtual d={lance} aoCorrigir={aoCorrigir} aoDesfazer={aoDesfazer} times={{ A: partida.time_a, B: partida.time_b }} />
               ) : (
                 <p className="painel">Nenhum lance ainda. O primeiro quique decidido aparece aqui.</p>
               )}
-              <ReplayCamera lance={lance} aviso={avisar} />
+              <Quadra d={lance} cena={cena} modalidade={partida.modalidade}
+                nomes={(partida.placar.na_metade_a ?? "A") === "A" ? { A: partida.time_a, B: partida.time_b } : { A: partida.time_b, B: partida.time_a }} />
+              <ReplayCamera lance={lance} aviso={avisar} partida={partida} aoCena={setCena} />
             </div>
             <ListaLances decisoes={partida.decisoes} selecionada={lance?.decisao_id} aoSelecionar={setEscolhido} />
           </div>

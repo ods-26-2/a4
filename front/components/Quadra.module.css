@@ -1,2 +1,4 @@
 .svg { width: 100%; height: auto; max-height: 250px; display: block; }
 .lado { fill: var(--muted); font: 600 13px var(--fonte-corpo), sans-serif; }
+.numero { fill: #06141d; font: 700 11px var(--fonte-corpo), sans-serif; }
+.altura { fill: var(--fg); font: 600 11px var(--fonte-corpo), sans-serif; }

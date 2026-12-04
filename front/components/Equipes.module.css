@@ -1,0 +1,21 @@
+.vazio { color: var(--muted); }
+.lista { list-style: none; display: grid; }
+.lista li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.lista li:first-child { border-top: 0; }
+.nome { font: 600 20px var(--fonte-titulo), sans-serif; letter-spacing: 0.05em; text-transform: uppercase; overflow-wrap: anywhere; }
+.jogadores { color: var(--muted); overflow-wrap: anywhere; }
+.remover { border: 0; background: none; color: var(--fora); font-weight: 600; padding: 6px 4px; }
+.confirma { display: flex; gap: 8px; }
+.confirma :global(.botao) { min-height: 40px; font-size: 16px; padding: 0 14px; }
+
+@media (max-width: 640px) {
+  .lista li { grid-template-columns: minmax(0, 1fr) auto; }
+  .jogadores { grid-column: 1; }
+}

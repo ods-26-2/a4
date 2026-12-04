@@ -19,6 +19,7 @@
 .dentro { background: var(--dentro-bg); color: var(--dentro); }
 .fora { background: var(--fora-bg); color: var(--fora); }
 .duvida { background: var(--duvida-bg); color: var(--duvida); }
+.ponto { background: var(--surface2); color: var(--accent); }
 .texto { font-size: 14px; display: grid; min-width: 0; font-variant-numeric: tabular-nums; }
 .texto small { color: var(--muted); }
 .hora { font-size: 13px; color: var(--muted); text-align: right; }

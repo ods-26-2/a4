@@ -1,6 +1,8 @@
 .pagina { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 .barra { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
-.barra h1 { font: 700 22px var(--fonte-titulo); letter-spacing: 0.06em; text-transform: uppercase; }
+.barra h1 { font: 700 22px var(--fonte-titulo); letter-spacing: 0.06em; text-transform: uppercase; margin-right: auto; }
+.voltar { font-weight: 600; color: var(--accent); text-decoration: none; padding: 6px 2px; }
+.voltar:hover { text-decoration: underline; }
 .abas { display: flex; gap: 4px; background: var(--surface2); padding: 4px; border-radius: 10px; }
 .abas button { border: 0; background: none; padding: 8px 16px; border-radius: 7px; font-weight: 600; color: var(--muted); }
 .abas button[aria-current="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px #0003; }

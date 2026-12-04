@@ -1,0 +1,56 @@
+.vazio { color: var(--muted); }
+
+/* os jogos ao vivo: um placar pequeno por partida, com os digitos do placar grande */
+.grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.placar {
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--dentro);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.cabeca { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+.vivo { display: inline-flex; align-items: center; gap: 6px; color: var(--dentro); }
+.vivo i { width: 8px; height: 8px; border-radius: 50%; background: var(--dentro); }
+
+.times { display: grid; gap: 2px; border: 0; background: none; text-align: left; padding: 0; border-radius: 8px; }
+.time { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; }
+.nome { font: 600 22px var(--fonte-titulo), sans-serif; letter-spacing: 0.05em; text-transform: uppercase; overflow-wrap: anywhere; }
+.pontos { font: 700 40px/1 var(--fonte-titulo), sans-serif; font-variant-numeric: tabular-nums; text-align: right; min-width: 2ch; }
+.sets { display: flex; gap: 4px; }
+.sets b { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); }
+.sets b.ligada { background: var(--fg); border-color: var(--fg); }
+
+.acoes { display: flex; flex-wrap: wrap; gap: 8px; }
+.acoes :global(.botao) { min-height: 44px; font-size: 18px; flex: 1; }
+.confirma { display: grid; gap: 8px; font-size: 14px; background: var(--fora-bg); border: 1px solid var(--fora); border-radius: 10px; padding: 10px 12px; }
+
+/* encerradas: uma linha por partida, a dupla que venceu em destaque */
+.historico { list-style: none; display: grid; }
+.historico li {
+  display: grid;
+  grid-template-columns: 8.5em minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 6px 14px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.historico li:first-child { border-top: 0; }
+.quando { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.confronto { overflow-wrap: anywhere; }
+.confronto b { font: 700 18px var(--fonte-titulo), sans-serif; padding: 0 4px; }
+.vencedor { font-weight: 600; }
+.info { font-size: 13px; color: var(--muted); }
+.rever { font-weight: 600; color: var(--accent); }
+
+@media (max-width: 640px) {
+  .historico li { grid-template-columns: minmax(0, 1fr) auto; }
+  .quando, .info { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vivo i { animation: pulso 1.6s ease-in-out infinite; }
+  @keyframes pulso { 50% { opacity: 0.25; } }
+}

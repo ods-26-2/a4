@@ -10,6 +10,7 @@
 .dentro.lance { background: var(--dentro-bg); color: var(--dentro); }
 .fora.lance { background: var(--fora-bg); color: var(--fora); }
 .duvida.lance { background: var(--duvida-bg); color: var(--duvida); }
+.ponto.lance { background: var(--surface2); color: var(--accent); }
 
 .veredito {
   display: grid;
@@ -66,3 +67,10 @@
 @media (max-width: 520px) {
   .lance { grid-template-columns: 1fr; min-height: 0; }
 }
+
+/* os toques do rally (areia), em ordem: P1-P4 e o tipo, com a cor da metade de quem tocou */
+.rally { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; font-size: 13px; }
+.rally li { padding: 3px 8px; border-radius: 6px; background: var(--surface2); border-left: 4px solid var(--line); }
+.rally li b { font-variant-numeric: tabular-nums; margin-right: 2px; }
+.rally .metadeA { border-left-color: #3fa3ff; }      /* COR_METADE (lib/modalidade.ts) */
+.rally .metadeB { border-left-color: #ff9f1c; }

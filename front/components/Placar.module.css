@@ -35,8 +35,14 @@
 .saque, .semSaque { display: flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
 .saque b { width: 12px; height: 12px; border-radius: 50%; background: var(--fg); }
 .semSaque { visibility: hidden; }
+.metade { font-size: 12px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
+.troca, .semTroca { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--duvida-bg); color: var(--duvida); }
+.semTroca { visibility: hidden; }
 .semSaque b { width: 12px; height: 12px; }
 
 @media (max-width: 860px) {
   .placar { padding: 14px 10px; gap: 6px; }
 }
+
+/* o ponto que o sistema nao decidiu (ninguem viu a queda): o arbitro marca */
+.marcar { margin-top: 6px; border: 2px solid var(--line); background: var(--surface2); border-radius: 8px; padding: 6px 14px; font: 600 15px var(--fonte-titulo), sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }

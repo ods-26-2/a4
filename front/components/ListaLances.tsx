@@ -1,5 +1,5 @@
 import type { Decisao } from "@/lib/api";
-import { formatarCm, horario, ROTULO } from "@/lib/veredito";
+import { formatarCm, horario, NOME_TOQUE, ROTULO } from "@/lib/veredito";
 import s from "./ListaLances.module.css";
 
 interface Props {
@@ -19,9 +19,10 @@ export default function ListaLances({ decisoes, selecionada, aoSelecionar }: Pro
             <button type="button" aria-current={d.decisao_id === selecionada} onClick={() => aoSelecionar(d.decisao_id)}>
               <span className={`${s.tag} ${s[d.veredito]}`}>{ROTULO[d.veredito]}</span>
               <span className={s.texto}>
-                {formatarCm(d.distancia_cm)} cm · lado {d.lado}
+                {d.veredito === "ponto" ? `para o time ${d.ponto_para}` : `${formatarCm(d.distancia_cm)} cm · metade ${d.lado}`}
+                {d.ultimo_toque ? ` · último: P${d.ultimo_toque.numero} ${NOME_TOQUE[d.ultimo_toque.tipo].toLowerCase()}` : ""}
                 <small>
-                  {d.anulada ? "ponto desfeito" : d.origem === "corrigida" ? `corrigido por ${d.operador}` : "automático"}
+                  {d.anulada ? "ponto desfeito" : d.origem === "corrigida" ? `corrigido por ${d.operador}` : d.origem === "manual" ? `marcado por ${d.operador}` : "automático"}
                 </small>
               </span>
               <span className={s.hora}>{horario(d.instante)}</span>

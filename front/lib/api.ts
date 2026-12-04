@@ -1,7 +1,17 @@
 // contrato da api do a4 -- docs/como-usar.md, secao "Contrato"
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export type Veredito = "dentro" | "fora" | "duvida";
+// um toque do rally na areia: o jogador (P1-P4), a metade dele e o tipo
+export type TipoToque = "saque" | "recepcao" | "defesa" | "levantamento" | "ataque" | "bloqueio";
+export interface Toque {
+  numero: number;
+  metade: Lado;
+  tipo: TipoToque;
+  track_id: string | null;
+  antes_s: number; // quanto antes da queda
+}
+
+export type Veredito = "dentro" | "fora" | "duvida" | "ponto"; // ponto: marcado a mao pelo arbitro
 export type Lado = "A" | "B";
 
 export interface Decisao {
@@ -9,18 +19,22 @@ export interface Decisao {
   veredito: Veredito;
   distancia_cm: number; // positivo e fora
   banda_cm: number; // incerteza, 2 sigma
-  lado: Lado; // onde a bola quicou
+  lado: Lado | null; // a metade da quadra onde a bola quicou (A: antes da rede); null no ponto marcado a mao
+  ponto_para?: Lado; // o ponto marcado a mao pelo arbitro: o time
+  time_na_metade?: Lado; // o time que estava nessa metade no lance
   position_m: [number, number] | null; // ponto do quique na quadra, x 0-18 m e y 0-9 m; null no mock
-  track_id: string;
+  track_id: string | null;
   source_id: string;
-  artifact_version: string; // versao da calibracao que decidiu
+  artifact_version: string | null; // versao da calibracao que decidiu (null no ponto marcado a mao)
   zones_version?: string | null; // versao da zona; null quando valeu a medida oficial
   clip?: ClipeS4; // replay do lance pelo S4 (ods.s4.clip), quando ja chegou
   point_px?: [number, number]; // onde o A4 calculou o quique, no quadro da camera
   video_s?: number; // posicao do lance no video da camera, gravada quando foi decidido
   veredito_imagem?: Veredito; // o que o quique na imagem diz, quando o lance saiu em duvida so por ele
   motivo?: string; // por que o lance pede o arbitro, quando nao e a margem de erro
-  origem: "automatica" | "corrigida";
+  toques?: Toque[]; // areia: os toques do rally ate a queda, em ordem
+  ultimo_toque?: Toque | null; // quem tocou por ultimo: na bola fora, perde esse time
+  origem: "automatica" | "corrigida" | "manual";
   operador: string | null;
   veredito_automatico: Veredito | null;
   anulada: boolean;
@@ -46,12 +60,15 @@ export interface Partida {
   decisoes: Decisao[];
   regra: Regra;
   campeonato?: { id: string; nome: string; jogo: string }; // so nas partidas de campeonato
+  jogadores_times?: Record<Lado, string[]>; // os jogadores da equipe cadastrada com o nome do time, ou []
   placar: {
     sets: Record<Lado, number>;
     pontos: Record<Lado, number>;
     parciais: Record<Lado, number>[]; // placar de cada set fechado
     saque: Lado | null; // null com a partida decidida
     vencedor: Lado | null;
+    na_metade_a: Lado; // o time que esta na metade A agora (os times trocam de quadra)
+    troca: boolean; // o ultimo ponto mandou trocar de quadra
   };
 }
 
@@ -101,6 +118,33 @@ export interface NovaPartida {
 }
 
 export const criarPartida = (n: NovaPartida) => post<Partida>("/partidas", n);
+
+// a partida na lista da pagina inicial: so o resumo, sem os lances
+export interface ResumoPartida {
+  id: string;
+  time_a: string;
+  time_b: string;
+  modalidade: Modalidade;
+  source_id: string;
+  encerrada: boolean;
+  criada_em: string | null; // partidas antigas nao tem
+  campeonato?: { id: string; nome: string; jogo: string } | null;
+  lances: number;
+  placar: { sets: Record<Lado, number>; pontos: Record<Lado, number>; vencedor: Lado | null };
+}
+
+export const listarPartidas = () => get<ResumoPartida[]>("/partidas");
+
+export interface Equipe {
+  id: string;
+  nome: string;
+  jogadores: [string, string];
+  criada_em: string;
+}
+
+export const listarEquipes = () => get<Equipe[]>("/equipes");
+export const criarEquipe = (e: { nome: string; jogadores: [string, string] }) => post<Equipe>("/equipes", e);
+export const removerEquipe = (id: string) => post<{ removida: string }>(`/equipes/${encodeURIComponent(id)}/remover`);
 
 // campeonato todos contra todos; o back guarda em campeonatos.json e calcula o ranking (FIVB)
 export type SituacaoJogo = "a_jogar" | "ao_vivo" | "concluido" | "interrompido";
@@ -184,10 +228,38 @@ export interface EstadoP6 {
 
 // bolas do S1 no tempo do video (s), para desenhar por cima do player; em_jogo = a que o A4
 // pos no voo da bola, as outras sao o que o detector achou e o filtro fisico descartou
+// jogador numerado pelo A4 (jogadores.py): 1 e 2 na metade A, 3 e 4 na B; px e o pe, m o pe na quadra
+export interface JogadorP6 {
+  numero: number;
+  metade: Lado;
+  track_id: string;
+  px: [number, number];
+  m: [number, number];
+  bbox: [number, number, number, number] | null;
+}
+
 export interface DeteccaoP6 {
   t: number;
   bolas: [number, number, boolean][];
+  jogadores?: JogadorP6[];
+  bola_m?: [number, number, number] | null; // ponto do voo 3D em curso: x, y no chao e z de altura
+  toque?: { numero: number; metade: Lado; tipo: TipoToque; px: [number, number] } | null; // toque da areia neste quadro
 }
+
+// o chao segundo a calibracao do I3, em pixels da camera: a quadra oficial, a rede e uma grade de 1 m
+export interface MalhaP6 {
+  largura: number | null;
+  altura: number | null;
+  versao: string;
+  quadra: [number, number][] | null;
+  rede: [number, number][] | null;
+  grade: [number, number][][];
+}
+
+export const malhaP6 = async (sourceId: string, modalidade: Modalidade): Promise<MalhaP6 | null> => {
+  const r = await fetch(`${API}/p6/malha?source_id=${encodeURIComponent(sourceId)}&modalidade=${modalidade}`, { cache: "no-store" });
+  return r.ok ? r.json() : null;
+};
 
 export const deteccoesP6 = async (de: number, ate: number): Promise<DeteccaoP6[]> => {
   const r = await fetch(`${API}/p6/deteccoes?de=${de}&ate=${ate}`, { cache: "no-store" });
@@ -262,6 +334,14 @@ export const corrigir = (id: string, veredito: Veredito, operador: string) =>
   post<Decisao>(`/decisoes/${id}/correcao`, { veredito, operador });
 
 export const desfazer = (id: string) => post<Partida>(`/pontos/${id}/desfazer`);
+
+// o arbitro marca o ponto do rally que o sistema nao decidiu (ninguem viu a queda)
+export const marcarPonto = (partida: string, time: Lado, operador: string) =>
+  post<Partida>(`/partidas/${encodeURIComponent(partida)}/ponto`, { time, operador });
+
+// o arbitro troca os times de metade a partir do proximo lance (sorteio do set, troca que passou da hora)
+export const inverterLados = (partida: string, operador: string) =>
+  post<Partida>(`/partidas/${encodeURIComponent(partida)}/inverter-lados`, { operador });
 
 // o back manda a partida inteira a cada mudanca; devolve a funcao que fecha a conexao
 export function ouvirPartida(id: string, aoMudar: (p: Partida) => void, aoCair: () => void) {

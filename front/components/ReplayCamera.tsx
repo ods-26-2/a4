@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { VIDEO_P6, deteccoesP6, enquadrar, estadoCamera, estadoP6, pedirReplay, type Decisao, type DeteccaoP6, type SessaoP6 } from "@/lib/api";
+import { VIDEO_P6, deteccoesP6, enquadrar, estadoCamera, estadoP6, malhaP6, pedirReplay, type Decisao, type DeteccaoP6, type MalhaP6, type Partida, type SessaoP6 } from "@/lib/api";
+import { COR_METADE } from "@/lib/modalidade";
+import { SIGLA_TOQUE } from "@/lib/veredito";
 import s from "./ReplayCamera.module.css";
 
 const PASSO_GRAUS = 5;
@@ -21,7 +23,14 @@ const ATRASO_S = 3;
  * cai em instante - started_at, exato; sem ele, pelo relógio guardado enquanto a tela está
  * aberta.
  */
-export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefined; aviso: (t: string) => void }) {
+interface Props {
+  lance: Decisao | undefined;
+  aviso: (t: string) => void;
+  partida: Partida;
+  aoCena?: (c: DeteccaoP6 | null) => void; // o quadro na tela (bola e jogadores), para o campinho
+}
+
+export default function ReplayCamera({ lance, aviso, partida, aoCena }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const relogio = useRef<[number, number][]>([]); // [Date.now(), currentTime] do ao vivo
   const aoVivo = useRef(true);
@@ -39,6 +48,10 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
   const tela = useRef<HTMLCanvasElement>(null);
   const deteccoes = useRef<DeteccaoP6[]>([]);
   const [mostrar, setMostrar] = useState(true);
+  const [verMalha, setVerMalha] = useState(true);
+  const malha = useRef<MalhaP6 | null>(null); // o chao segundo a calibracao, em pixels da camera
+  const avisarCena = useRef(aoCena);
+  useEffect(() => { avisarCena.current = aoCena; }, [aoCena]);
   const semVideo = !gravacao || falhou === gravacao;
   const [angulo, setAngulo] = useState({ pan: 0, tilt: 0 });
   const [status, setStatus] = useState("Consultando estado do P7…");
@@ -92,11 +105,19 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
     };
   }, []);
 
-  // sobreposicao: busca as bolas do S1 em volta do ponto do video e desenha a do quadro atual
   useEffect(() => {
-    if (!mostrar || clipe) return;
+    let ativo = true;
+    malhaP6(partida.source_id, partida.modalidade).then((m) => { if (ativo) malha.current = m; }).catch(() => {});
+    return () => { ativo = false; };
+  }, [partida.source_id, partida.modalidade]);
+
+  // sobreposicao: busca bolas e jogadores do S1 em volta do ponto do video e desenha os do quadro atual,
+  // por cima da malha do chao
+  useEffect(() => {
+    if (!(mostrar || verMalha) || clipe) return;
     let ativo = true;
     let quadro = 0;
+    let ultimaCena = 0;
     const canvas = tela.current;
     const busca = setInterval(async () => {
       const v = video.current;
@@ -114,7 +135,38 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
         const ox = (c.width - (v.videoWidth || 1280) * esc) / 2, oy = (c.height - (v.videoHeight || 720) * esc) / 2;
         const t = v.currentTime;
         const perto = deteccoes.current.reduce<DeteccaoP6 | null>((m, d) => (!m || Math.abs(d.t - t) < Math.abs(m.t - t) ? d : m), null);
-        if (perto && Math.abs(perto.t - t) < 0.04) {
+        const m = malha.current;
+        if (verMalha && m) {
+          const linha = (pts: [number, number][], cor: string, largura: number) => {
+            g.beginPath();
+            pts.forEach(([u, w], i) => (i ? g.lineTo : g.moveTo).call(g, ox + u * esc, oy + w * esc));
+            g.strokeStyle = cor;
+            g.lineWidth = largura;
+            g.stroke();
+          };
+          for (const l of m.grade) linha(l, "rgba(255,255,255,.45)", 1);
+          if (m.quadra) linha(m.quadra, "rgba(255,255,255,.85)", 2);
+          if (m.rede) linha(m.rede, "rgba(255,210,63,.9)", 2);
+        }
+        const agora = Date.now();
+        if (agora - ultimaCena > 120) {
+          ultimaCena = agora;
+          avisarCena.current?.(perto && Math.abs(perto.t - t) < 0.1 ? perto : null);
+        }
+        if (mostrar && perto && Math.abs(perto.t - t) < 0.04) {
+          for (const j of perto.jogadores ?? []) {
+            const cor = COR_METADE[j.metade];
+            g.strokeStyle = cor;
+            g.lineWidth = 2;
+            if (j.bbox) g.strokeRect(ox + j.bbox[0] * esc, oy + j.bbox[1] * esc, (j.bbox[2] - j.bbox[0]) * esc, (j.bbox[3] - j.bbox[1]) * esc);
+            const [u, w] = j.bbox ? [j.bbox[0], j.bbox[1]] : j.px;
+            g.font = "bold 13px sans-serif";
+            const texto = `P${j.numero}`;      // so o jogador: a cor ja diz a metade
+            g.fillStyle = cor;
+            g.fillRect(ox + u * esc, oy + w * esc - 17, g.measureText(texto).width + 8, 17);
+            g.fillStyle = "#06141d";
+            g.fillText(texto, ox + u * esc + 4, oy + w * esc - 4);
+          }
           for (const [u, w, emJogo] of perto.bolas) {
             g.beginPath();
             g.arc(ox + u * esc, oy + w * esc, emJogo ? 9 : 7, 0, 2 * Math.PI);
@@ -123,11 +175,28 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
             g.stroke();
           }
         }
-        // onde o A4 calculou o quique, perto do instante do lance
+        // o toque (areia) na hora, junto da bola: "ATK P3" por 1 s a partir do quadro em que aconteceu
+        if (mostrar) {
+          for (const f of deteccoes.current) {
+            if (!f.toque || t - f.t < -0.02 || t - f.t >= 1.0) continue;
+            const texto = `${SIGLA_TOQUE[f.toque.tipo]} P${f.toque.numero}`;
+            const [u, w] = f.toque.px;
+            g.font = "bold 22px sans-serif";
+            const larg = g.measureText(texto).width + 14;
+            const x = ox + u * esc - larg / 2, y = oy + w * esc - 52;
+            g.fillStyle = "rgba(6, 20, 29, 0.85)";
+            g.fillRect(x, y, larg, 30);
+            g.fillStyle = COR_METADE[f.toque.metade];
+            g.fillRect(x, y, 4, 30);
+            g.fillStyle = "#ffffff";
+            g.fillText(texto, x + 9, y + 23);
+          }
+        }
+        // onde o A4 calculou o quique: a partir do quadro em que a bola toca a areia (video_s e esse instante), nao antes
         const s = sessao.current;
         const tl = lance?.video_s ?? (s && lance ? (Date.parse(lance.instante) - Date.parse(s.started_at)) / 1000 : null);
         if (lance?.point_px && tl !== null) {
-          if (Math.abs(t - tl) < 0.6) {
+          if (t - tl >= -0.02 && t - tl < 0.8) {
             g.beginPath();
             g.arc(ox + lance.point_px[0] * esc, oy + lance.point_px[1] * esc, 16, 0, 2 * Math.PI);
             g.lineWidth = 3;
@@ -145,7 +214,7 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
       cancelAnimationFrame(quadro);
       canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [mostrar, clipe, lance]);
+  }, [mostrar, verMalha, clipe, lance]);
 
   function marcar() {
     const v = video.current;
@@ -231,6 +300,9 @@ export default function ReplayCamera({ lance, aviso }: { lance: Decisao | undefi
         <button className="botao pri" onClick={replay}>Replay do lance</button>
         <label className={s.opcao}>
           <input type="checkbox" checked={mostrar} onChange={(e) => setMostrar(e.target.checked)} /> Mostrar detecções
+        </label>
+        <label className={s.opcao}>
+          <input type="checkbox" checked={verMalha} onChange={(e) => setVerMalha(e.target.checked)} /> Malha do chão
         </label>
       </div>
 
